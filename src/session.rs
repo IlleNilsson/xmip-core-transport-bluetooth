@@ -1,11 +1,13 @@
 //! One connection's RFCOMM, on any L2CAP channel (`link::Channel`): the
-//! client's dialogue that writes a Stream as one data link ([`sent`]), and
-//! the server's session that answers it and takes the Stream whole as the
-//! link disconnects ([`Session`], [`served`]). The same on the kernel's
-//! channel and on Xmip's own L2CAP in the in-process radio.
+//! client's dialogue that writes a Stream as one data link ([`sent`]), its
+//! UIH frames written as the Stream is read, N1 bytes each, never gathered
+//! (open problem 38, 2026-12-02), and the server's session that answers it
+//! and takes the Stream whole as the link disconnects ([`Session`],
+//! [`served`]). The same on the kernel's channel and on Xmip's own L2CAP in
+//! the in-process radio.
 
-use transport::TransportError;
 use transport::error::{Result, protocol_error};
+use transport::{Outgoing, TransportError};
 
 use crate::link::Channel;
 use crate::rfcomm::{self, Control};
@@ -96,21 +98,26 @@ pub fn served(channel: &mut dyn Channel) -> Result<Option<(u8, Vec<u8>)>> {
     Ok(taken)
 }
 
-/// Write `bytes` as one data link on server channel `server`: the
+/// Write `outgoing` as one data link on server channel `server`: the
 /// multiplexer and the link opened with SABM, the Stream in UIH frames of N1
-/// bytes, the link and the multiplexer closed with DISC, each command
-/// answered with UA.
+/// bytes written as it is read, the link and the multiplexer closed with
+/// DISC, each command answered with UA. A Stream that could not be read
+/// whole leaves its link open, never closed with DISC, so the server takes
+/// nothing of it.
 ///
 /// # Errors
 /// A server that does not answer, closes the channel, refuses the link or
-/// answers something else.
-pub fn sent(channel: &mut dyn Channel, server: u8, bytes: &[u8]) -> Result<()> {
+/// answers something else, or a Stream that could not be read.
+pub fn sent(channel: &mut dyn Channel, server: u8, outgoing: &Outgoing<'_>) -> Result<()> {
     let dlci = server << 1;
     command(channel, 0, Control::Sabm)?;
     command(channel, dlci, Control::Sabm)?;
-    for chunk in bytes.chunks(rfcomm::N1) {
-        channel.send(&rfcomm::Frame::new(dlci, Control::Uih, chunk)?.encode())?;
-    }
+    outgoing.pieces(rfcomm::N1, |piece| {
+        if piece.is_empty() {
+            return Ok(());
+        }
+        channel.send(&rfcomm::Frame::new(dlci, Control::Uih, piece)?.encode())
+    })?;
     command(channel, dlci, Control::Disc)?;
     command(channel, 0, Control::Disc)
 }
@@ -195,11 +202,31 @@ mod tests {
     fn the_dialogue_writes_a_stream_the_session_takes_whole() {
         let mut inside = Inside(Session::new(), VecDeque::new(), None);
         let bytes: Vec<u8> = (0..=255).cycle().take(rfcomm::N1 * 3 + 1).collect();
-        sent(&mut inside, 3, &bytes).expect("sent");
+        sent(&mut inside, 3, &Outgoing::held(&bytes)).expect("sent");
+        assert_eq!(inside.2, Some((6, bytes.clone())));
+        // Read as it is written (open problem 38, 2026-12-02).
+        let read = bytes.clone();
+        let streamed = Outgoing::new(bytes.len() as u64, move || {
+            Ok(Box::new(std::io::Cursor::new(read.clone())))
+        });
+        sent(&mut inside, 3, &streamed).expect("streamed");
         assert_eq!(inside.2, Some((6, bytes)));
-        assert!(
-            sent(&mut inside, 3, b"").is_ok(),
+        sent(&mut inside, 3, &Outgoing::held(b"")).expect("empty");
+        assert_eq!(
+            inside.2,
+            Some((6, Vec::new())),
             "an empty Stream is a link with no UIH frames"
         );
+    }
+
+    #[test]
+    fn a_stream_that_could_not_be_read_whole_is_never_closed_and_never_taken() {
+        let mut inside = Inside(Session::new(), VecDeque::new(), None);
+        let short = Outgoing::new(4 * rfcomm::N1 as u64, || {
+            Ok(Box::new(std::io::Cursor::new(vec![7u8; rfcomm::N1])))
+        });
+        let failed = sent(&mut inside, 3, &short).expect_err("short");
+        assert!(!failed.retryable, "{failed}");
+        assert_eq!(inside.2, None, "no DISC, so nothing taken");
     }
 }

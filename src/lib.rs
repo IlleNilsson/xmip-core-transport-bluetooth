@@ -5,7 +5,8 @@
 //! printer, a meter on the bench — and it rides on L2CAP, the channel layer
 //! every ACL link has. A Send Location opens an L2CAP channel to RFCOMM,
 //! starts the multiplexer on DLCI 0, opens the server channel's data link,
-//! writes the Stream in UIH frames of N1 bytes and closes the link; a
+//! writes the Stream in UIH frames of N1 bytes as it is read, never
+//! gathering it (open problem 38, 2026-12-02), and closes the link; a
 //! Receive Location is the server that answers those and takes the Stream.
 //! RFCOMM is Xmip's own on every link (`session`).
 //!
@@ -131,14 +132,15 @@ impl BluetoothTransport {
         format!("bt://{}/{channel}", self.link.name())
     }
 
-    /// Write `bytes` as one data link connection on server channel `channel`.
+    /// Write `outgoing` as one data link connection on server channel
+    /// `channel`, its UIH frames written as it is read.
     ///
     /// # Errors
     /// A peer that does not answer, refuses the channel or the link, or
-    /// answers something else.
-    pub fn send_stream(&self, channel: u8, bytes: &[u8]) -> Result<()> {
+    /// answers something else, or a Stream that could not be read.
+    pub fn send_stream(&self, channel: u8, outgoing: &transport::Outgoing<'_>) -> Result<()> {
         let mut opened = self.link.open(self.timeout)?;
-        session::sent(&mut *opened, channel, bytes)?;
+        session::sent(&mut *opened, channel, outgoing)?;
         opened.close()
     }
 
@@ -194,13 +196,12 @@ impl Transport for BluetoothTransport {
     }
 
     fn sending(&self) -> transport::Sending {
-        transport::Sending::Gathered("a Stream is gathered, then written in UIH frames of N1 bytes")
+        transport::Sending::Streamed("each UIH frame carries the next N1 bytes as the body is read")
     }
 
     /// `target` may name a server channel, `bt://70:a8:d3:36:de:ad/3`,
-    /// overriding the transport's.
+    /// overriding the transport's. The Stream is written as it is read.
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
-        let bytes: &[u8] = &outgoing.gather()?;
         let channel = match Target::under(Self::SCHEMES, target)
             .map(|named| (named.authority(), named.path()))
         {
@@ -211,7 +212,7 @@ impl Transport for BluetoothTransport {
                 .ok_or_else(|| protocol_error(format!("{channel:?} is not a server channel")))?,
             _ => self.channel,
         };
-        self.send_stream(channel, bytes)
+        self.send_stream(channel, &outgoing)
     }
 }
 

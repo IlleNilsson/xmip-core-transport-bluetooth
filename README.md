@@ -30,6 +30,19 @@ nothing acknowledges above the radio's own link, and the client's DISC is
 answered as it closes the link: nobody is left to tell how the receive cycle
 ended. Each data link's Stream arrives whole.
 
+## What a send holds
+
+A send writes the Stream in UIH frames of N1 bytes as it is read from Xmip
+Storage (`Transport::sending` says `Streamed`; `session::sent` over
+`Outgoing::pieces`), never gathered, so it holds a frame's worth of the
+Message and the runtime's byte budget for sends charges it six chunks (open
+problem 38; ADR-0018, amendment 2026-12-02). A Stream that could not be read
+whole leaves its data link open, never closed with DISC, so the server takes
+nothing of it. `tests/bounded.rs` writes 16 MiB as one data link to a far
+end on a link of the test's own that digests each frame as it comes, the
+process holding under 256 KiB meanwhile. Until 2026-12-02 the Stream was
+gathered, then written in its frames.
+
 ## The declaration
 
 What a Location of this technology is configured with is two `const`s in its `declaration` module, `src/declaration.rs`, beside the code, which `Configured` reads (ADR-0064, amendment 2026-11-26): `declaration::SETTINGS`, `channel`, `psm`, `controller` and `timeout`, and `SCHEMES`, `bt`. The wait `timeout` defaults to, `TIMEOUT`, and the PSM `psm` defaults to, `PSM`, are there too, and the code reads them from there. It is the same wherever it is built, a box with no Bluetooth controller included. Built with its `declaration` feature alone (`--no-default-features --features declaration`), the crate is those and nothing more: its code and every crate the code is built on are behind the default feature. So the library the surfaces load carries it without the code, through the gathering crate xmip-core-declaration (open problem 48), and the language server and the desktop suggest and check a Bluetooth Location's settings though no node in their process loaded the technology. `test/Declaration.Test.ps1` in the estate holds that the declaration builds nothing the transport capability does not.
