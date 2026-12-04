@@ -3,7 +3,7 @@ name = "xmip-core-transport-bluetooth"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-bluetooth"
+repository = "https://github.com/xmip-io/xmip-core-transport-bluetooth"
 description = "Bluetooth transport: RFCOMM over L2CAP — a Stream is the information of one data link connection, opened with SABM, carried in UIH frames and closed with DISC; a controller through the kernel's L2CAP sockets on Linux, on a dynamic PSM, or a loopback radio in process. A xmip-core-transport technology."
 publish.workspace = true
 
